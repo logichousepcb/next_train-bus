@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Next Trains (XML)</title>
+  <style>
+    :root { --pad: 16px; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background: #0b1020; color: #eef2ff; }
+    .wrap { padding: var(--pad); max-width: 1100px; margin: 0 auto; }
+    .top {
+      display: flex; gap: 12px; align-items: baseline; justify-content: space-between;
+      flex-wrap: wrap; border-bottom: 1px solid rgba(255,255,255,.15); padding-bottom: 10px; margin-bottom: 14px;
+    }
+    .title { font-size: 28px; font-weight: 800; letter-spacing: .2px; }
+    .meta { opacity: .85; font-size: 14px; text-align: right; }
+    .banner {
+      background: rgba(255, 214, 102, .12);
+      border: 1px solid rgba(255, 214, 102, .35);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin: 0 0 12px 0;
+      color: #ffe7b3;
+    }
+    .banner b { color: #fff0cc; }
+    .card { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 14px; padding: 14px; }
+    .row { display: grid; grid-template-columns: 150px 120px 1fr; gap: 12px; align-items: center; padding: 10px 0; }
+    .row + .row { border-top: 1px solid rgba(255,255,255,.12); }
+    .time { font-size: 36px; font-weight: 900; }
+    .mins { font-size: 18px; opacity: .9; }
+    .rt { font-size: 18px; font-weight: 800; }
+    .hs { font-size: 18px; opacity: .95; }
+    .hint { margin-top: 10px; opacity: .85; font-size: 14px; }
+    .error { color: #ffb4b4; font-weight: 700; }
+    code { background: rgba(255,255,255,.08); padding: 2px 6px; border-radius: 6px; }
+
+    /* Stops list */
+    .stopsTop {
+      display:flex; gap:10px; flex-wrap:wrap; align-items:center;
+      margin-bottom:12px;
+    }
+    .search {
+      flex: 1;
+      min-width: 240px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.06);
+      color: #eef2ff;
+      outline: none;
+      font-size: 16px;
+    }
+    .pillRow { display:flex; gap:8px; flex-wrap:wrap; }
+    .pill {
+      display:inline-block; padding:8px 10px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.05);
+      color: #eef2ff;
+      text-decoration:none;
+      font-weight:700;
+      font-size: 14px;
+      opacity:.95;
+    }
+    .pill:hover { background: rgba(255,255,255,.10); }
+    .stopList { display:flex; flex-direction:column; gap:10px; }
+    .stopItem {
+      display:flex; gap:10px; justify-content:space-between; align-items:baseline; flex-wrap:wrap;
+      padding: 12px 12px;
+      border-radius: 14px;
+      border: 1px solid rgba(255,255,255,.12);
+      background: rgba(255,255,255,.04);
+      text-decoration:none;
+      color:#eef2ff;
+    }
+    .stopItem:hover { background: rgba(255,255,255,.08); }
+    .stopLeft { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+    .stopCode {
+      font-weight: 900;
+      letter-spacing: .3px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255,255,255,.10);
+      border: 1px solid rgba(255,255,255,.14);
+      font-size: 14px;
+    }
+    .stopName { font-size: 18px; font-weight: 800; }
+    .stopId { opacity:.75; font-size: 13px; }
+
+    @media (max-width: 700px){
+      .row { grid-template-columns: 1fr; }
+      .time { font-size: 40px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="title" id="stationTitle">Next departures</div>
+      <div class="meta" id="meta"></div>
+    </div>
+
+    <div id="banner" style="display:none;"></div>
+    <div class="card" id="content">Loading gtfs_export.xml…</div>
+
+    <div class="hint">
+      Usage:
+      <code>?stop=STOP_CODE_OR_STOP_ID</code>
+      &nbsp;|&nbsp;
+      <code>&dir=north</code> / <code>&dir=south</code> / <code>&dir=all</code>
+      &nbsp;|&nbsp;
+      XML: <code>?xml=gtfs_export.xml</code>
+    </div>
+  </div>
+
+<script>
+(function(){
+  // -------- Config --------
+  const DEFAULT_XML_URL = "./gtfs_export.xml";
+  const REFRESH_MS = 30_000;
+
+  // Map your feed's direction_id -> north/south (edit if reversed)
+  const NORTH_DIRECTION_IDS = new Set(["0"]);
+  const SOUTH_DIRECTION_IDS = new Set(["1"]);
+
+  const $ = (id) => document.getElementById(id);
+
+  function getParam(name){
+    const u = new URL(window.location.href);
+    return u.searchParams.get(name);
+  }
+
+  function pad2(n){ return String(n).padStart(2, "0"); }
+  function yyyymmdd(d){ return d.getFullYear() + pad2(d.getMonth()+1) + pad2(d.getDate()); }
+
+  function hmFromSeconds(sec){
+    sec = ((sec % 86400) + 86400) % 86400;
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    let h12 = h % 12; if (h12 === 0) h12 = 12;
+    const ampm = h < 12 ? "AM" : "PM";
+    return `${h12}:${pad2(m)} ${ampm}`;
+  }
+
+  function parseTimeToSeconds(t){
+    if (!t) return null;
+    const parts = t.split(":").map(Number);
+    if (parts.length < 2 || parts.some(Number.isNaN)) return null;
+    const h = parts[0], m = parts[1], s = parts[2] || 0;
+    return (h * 3600) + (m * 60) + s;
+  }
+
+  function nowSecondsLocal(){
+    const n = new Date();
+    return n.getHours()*3600 + n.getMinutes()*60 + n.getSeconds();
+  }
+
+  function minutesUntil(depSec, nowSec){
+    const diff = depSec - nowSec;
+    return Math.round(diff / 60);
+  }
+
+  function weekdayIndexGTFS(date){
+    const d = date.getDay();
+    return ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"][d];
+  }
+
+  function normalizeDirParam(dirRaw){
+    if (!dirRaw) return "all";
+    const d = String(dirRaw).trim().toLowerCase();
+    if (["all","any","both","*"].includes(d)) return "all";
+    if (["n","nb","north","northbound"].includes(d)) return "north";
+    if (["s","sb","south","southbound"].includes(d)) return "south";
+    if (d === "0") return "dirid:0";
+    if (d === "1") return "dirid:1";
+    return "all";
+  }
+
+  function dirIdMatchesFilter(direction_id, dirFilter){
+    const did = (direction_id ?? "").toString();
+    if (dirFilter === "all") return true;
+    if (dirFilter === "north") return NORTH_DIRECTION_IDS.has(did);
+    if (dirFilter === "south") return SOUTH_DIRECTION_IDS.has(did);
+    if (dirFilter.startsWith("dirid:")) return did === dirFilter.split(":")[1];
+    return true;
+  }
+
+  function activeServiceIdsForDate(date, calendarRows, calendarDatesAddsRemoves){
+    const today = yyyymmdd(date);
+    const active = new Set();
+
+    let hadWeeklyCalendar = calendarRows.length > 0;
+    let hadWeeklyMatch = false;
+    let hadAddToday = false;
+
+    if (calendarRows.length){
+      const wd = weekdayIndexGTFS(date);
+      for (const row of calendarRows){
+        if (row.start_date && row.end_date && (today < row.start_date || today > row.end_date)) continue;
+        if (row[wd] === "1"){
+          active.add(row.service_id);
+          hadWeeklyMatch = true;
+        }
+      }
+    }
+
+    for (const ex of calendarDatesAddsRemoves){
+      if (ex.date !== today) continue;
+      if (ex.exception_type === "1"){
+        active.add(ex.service_id);
+        hadAddToday = true;
+      } else if (ex.exception_type === "2"){
+        active.delete(ex.service_id);
+      }
+    }
+
+    return {
+      active,
+      today,
+      hadWeeklyCalendar,
+      hadWeeklyMatch,
+      hadAddToday
+    };
+  }
+
+  function parseExportXML(xmlDoc){
+    const stops = [];
+    const stopsById = new Map();
+    const stopsByCode = new Map();
+
+    for (const s of xmlDoc.querySelectorAll("stops > stop")){
+      const stop_id = s.getAttribute("stop_id") || "";
+      const stop_code = s.getAttribute("stop_code") || "";
+      const stop_name = s.getAttribute("stop_name") || "";
+      const obj = { stop_id, stop_code, stop_name };
+      stops.push(obj);
+      if (stop_id) stopsById.set(stop_id, obj);
+      if (stop_code) stopsByCode.set(stop_code, obj);
+    }
+
+    const calendarRows = [];
+    for (const c of xmlDoc.querySelectorAll("services > calendar > service")){
+      const row = { service_id: c.getAttribute("service_id") || "" };
+      for (const k of ["monday","tuesday","wednesday","thursday","friday","saturday","sunday","start_date","end_date"]){
+        row[k] = c.getAttribute(k) || "";
+      }
+      if (row.service_id) calendarRows.push(row);
+    }
+
+    const calendarDates = [];
+    for (const svc of xmlDoc.querySelectorAll("services > calendar_dates > service")){
+      const service_id = svc.getAttribute("service_id") || "";
+      for (const d of svc.querySelectorAll("date")){
+        calendarDates.push({
+          service_id,
+          date: d.getAttribute("yyyymmdd") || "",
+          exception_type: d.getAttribute("exception_type") || ""
+        });
+      }
+    }
+
+    const trips = [];
+    for (const t of xmlDoc.querySelectorAll("trips > trip")){
+      const trip_id = t.getAttribute("trip_id") || "";
+      const route_id = t.getAttribute("route_id") || "";
+      const service_id = t.getAttribute("service_id") || "";
+      const headsign = t.getAttribute("trip_headsign") || "";
+      const direction_id = t.getAttribute("direction_id") || t.getAttribute("trip_direction_id") || "";
+      const stopTimes = [];
+
+      for (const st of t.querySelectorAll("stop_times > stop_time")){
+        stopTimes.push({
+          trip_id,
+          stop_id: st.getAttribute("stop_id") || "",
+          arrival_time: st.getAttribute("arrival_time") || "",
+          departure_time: st.getAttribute("departure_time") || "",
+          stop_sequence: st.getAttribute("stop_sequence") || ""
+        });
+      }
+
+      trips.push({ trip_id, route_id, service_id, headsign, direction_id, stopTimes });
+    }
+
+    return { stops, stopsById, stopsByCode, calendarRows, calendarDates, trips };
+  }
+
+  function pickStop(parsed, stopParam){
+    if (!stopParam) return null;
+    if (parsed.stopsById.has(stopParam)) return parsed.stopsById.get(stopParam);
+    if (parsed.stopsByCode.has(stopParam)) return parsed.stopsByCode.get(stopParam);
+
+    const sp = stopParam.toLowerCase();
+    for (const [code, s] of parsed.stopsByCode.entries()){
+      if (String(code).toLowerCase() === sp) return s;
+    }
+    for (const [id, s] of parsed.stopsById.entries()){
+      if (String(id).toLowerCase() === sp) return s;
+    }
+    return null;
+  }
+
+  function computeDiagnostics(parsed, stop, svcInfo, dirFilter){
+    const nowSec = nowSecondsLocal();
+    const active = svcInfo.active;
+    const anyServiceActiveToday = active.size > 0;
+
+    let totalDeparturesTodayAtStop = 0;
+    let futureDeparturesAtStop = 0;
+
+    if (stop && anyServiceActiveToday){
+      for (const trip of parsed.trips){
+        if (trip.service_id && !active.has(trip.service_id)) continue;
+        if (!dirIdMatchesFilter(trip.direction_id, dirFilter)) continue;
+
+        for (const st of trip.stopTimes){
+          if (st.stop_id !== stop.stop_id) continue;
+          const dep = parseTimeToSeconds(st.departure_time || st.arrival_time);
+          if (dep == null) continue;
+          totalDeparturesTodayAtStop++;
+          if (dep >= nowSec) futureDeparturesAtStop++;
+        }
+      }
+    }
+
+    return { anyServiceActiveToday, totalDeparturesTodayAtStop, futureDeparturesAtStop };
+  }
+
+  function buildNextDepartures(parsed, stop, svcInfo, dirFilter, count=3){
+    const active = svcInfo.active;
+    const nowSec = nowSecondsLocal();
+
+    const departures = [];
+    for (const trip of parsed.trips){
+      if (active.size > 0 && trip.service_id && !active.has(trip.service_id)) continue;
+      if (!dirIdMatchesFilter(trip.direction_id, dirFilter)) continue;
+
+      for (const st of trip.stopTimes){
+        if (st.stop_id !== stop.stop_id) continue;
+        const dep = parseTimeToSeconds(st.departure_time || st.arrival_time);
+        if (dep == null) continue;
+        if (dep < nowSec) continue;
+
+        departures.push({
+          depSec: dep,
+          headsign: trip.headsign || "",
+          routeId: trip.route_id || "",
+          directionId: trip.direction_id || "",
+          minutes: minutesUntil(dep, nowSec),
+        });
+      }
+    }
+
+    departures.sort((a,b) => a.depSec - b.depSec);
+    return departures.slice(0, count);
+  }
+
+  function showBanner(html){
+    const b = $("banner");
+    b.className = "banner";
+    b.style.display = "block";
+    b.innerHTML = html;
+  }
+
+  function hideBanner(){
+    const b = $("banner");
+    b.style.display = "none";
+    b.innerHTML = "";
+  }
+
+  function buildUrlWith(params){
+    const u = new URL(window.location.href);
+    for (const [k,v] of Object.entries(params)){
+      if (v === null || v === undefined || v === "") u.searchParams.delete(k);
+      else u.searchParams.set(k, v);
+    }
+    return u.toString();
+  }
+
+  function renderStopPicker(parsed, xmlUrl){
+    hideBanner();
+    $("stationTitle").textContent = "Choose a stop";
+    $("meta").textContent = `${new Date().toLocaleString()} • stop=(none)`;
+
+    // Sort: by stop_name then code
+    const stops = parsed.stops.slice().sort((a,b) => {
+      const an = (a.stop_name || "").toLowerCase();
+      const bn = (b.stop_name || "").toLowerCase();
+      if (an < bn) return -1;
+      if (an > bn) return 1;
+      const ac = (a.stop_code || "").toLowerCase();
+      const bc = (b.stop_code || "").toLowerCase();
+      if (ac < bc) return -1;
+      if (ac > bc) return 1;
+      return 0;
+    });
+
+    const dirFilter = normalizeDirParam(getParam("dir"));
+    const listHtml = `
+      <div class="stopsTop">
+        <input class="search" id="stopSearch" placeholder="Search stops (name or code)..." autocomplete="off" />
+        <div class="pillRow">
+          <a class="pill" href="${escapeHtml(buildUrlWith({ stop: null, dir: "all", xml: xmlUrl }))}">All</a>
+          <a class="pill" href="${escapeHtml(buildUrlWith({ stop: null, dir: "north", xml: xmlUrl }))}">Northbound</a>
+          <a class="pill" href="${escapeHtml(buildUrlWith({ stop: null, dir: "south", xml: xmlUrl }))}">Southbound</a>
+        </div>
+      </div>
+      <div class="stopList" id="stopList"></div>
+    `;
+
+    $("content").innerHTML = listHtml;
+
+    const stopListEl = document.getElementById("stopList");
+    const searchEl = document.getElementById("stopSearch");
+
+    function renderList(filterText){
+      const ft = (filterText || "").trim().toLowerCase();
+      const filtered = ft
+        ? stops.filter(s => (s.stop_name||"").toLowerCase().includes(ft) || (s.stop_code||"").toLowerCase().includes(ft) || (s.stop_id||"").toLowerCase().includes(ft))
+        : stops;
+
+      stopListEl.innerHTML = filtered.map(s => {
+        const code = s.stop_code || s.stop_id || "";
+        const name = s.stop_name || s.stop_id || "";
+        const href = buildUrlWith({ stop: code, xml: xmlUrl }); // pass code (or id) back
+        return `
+          <a class="stopItem" href="${escapeHtml(href)}">
+            <div class="stopLeft">
+              <span class="stopCode">${escapeHtml(code || "(no code)")}</span>
+              <span class="stopName">${escapeHtml(name)}</span>
+            </div>
+            <span class="stopId">stop_id: ${escapeHtml(s.stop_id || "")}</span>
+          </a>
+        `;
+      }).join("");
+
+      if (!filtered.length){
+        stopListEl.innerHTML = `<div class="error">No stops match your search.</div>`;
+      }
+    }
+
+    searchEl.addEventListener("input", () => renderList(searchEl.value));
+    renderList("");
+
+    function escapeHtml(s){
+      return String(s).replace(/[&<>"']/g, c => ({
+        "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+      }[c]));
+    }
+  }
+
+  function renderDepartures(stopParam, stop, dirFilter, svcInfo, diagnostics, departures){
+    const now = new Date();
+    $("meta").textContent = `${now.toLocaleString()} • stop=${stopParam || "(missing)"} • dir=${dirFilter}`;
+
+    const stopName = stop.stop_name || stop.stop_id || "Station";
+    $("stationTitle").textContent = `Next departures — ${stopName}`;
+
+    if (!diagnostics.anyServiceActiveToday){
+      showBanner(`
+        <b>No service today</b> (${svcInfo.today}).<br/>
+        Reason: no <code>service_id</code> is active today (no weekly calendar match and no <code>calendar_dates</code> add for today).
+      `);
+    } else if (diagnostics.totalDeparturesTodayAtStop === 0){
+      showBanner(`
+        <b>No departures today</b> for this stop${dirFilter !== "all" ? " with the current direction filter" : ""}.<br/>
+        Services are active today (${svcInfo.today}), but this stop does not appear in any trips that run today${dirFilter !== "all" ? " for the selected direction" : ""}.
+      `);
+    } else if (diagnostics.futureDeparturesAtStop === 0){
+      showBanner(`
+        <b>After-hours</b> at this stop${dirFilter !== "all" ? " for the selected direction" : ""}.<br/>
+        Services are active today (${svcInfo.today}), but all departures for this stop are earlier than the current time.
+      `);
+    } else {
+      hideBanner();
+    }
+
+    if (!departures.length){
+      $("content").innerHTML = `<div class="error">No upcoming departures found.</div>`;
+      return;
+    }
+
+    const rows = departures.map(d => {
+      const timeHuman = hmFromSeconds(d.depSec);
+      const mins = (d.minutes <= 0) ? "Now" : `${d.minutes} min`;
+      const headsign = d.headsign ? d.headsign : "(no headsign)";
+      const routeLabel = d.routeId ? d.routeId : "Route";
+      return `
+        <div class="row">
+          <div>
+            <div class="time">${escapeHtml(timeHuman)}</div>
+            <div class="mins">${escapeHtml(mins)}</div>
+          </div>
+          <div class="rt">${escapeHtml(routeLabel)}</div>
+          <div class="hs">${escapeHtml(headsign)}</div>
+        </div>
+      `;
+    }).join("");
+
+    $("content").innerHTML = rows;
+
+    function escapeHtml(s){
+      return String(s).replace(/[&<>"']/g, c => ({
+        "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+      }[c]));
+    }
+  }
+
+  async function loadAndRender(){
+    const stopParam = getParam("stop");
+    const xmlUrl = getParam("xml") || DEFAULT_XML_URL;
+    const dirFilter = normalizeDirParam(getParam("dir"));
+
+    try{
+      const res = await fetch(xmlUrl, { cache: "no-store" });
+      if (!res.ok) throw new Error(`Failed to fetch XML (${res.status})`);
+      const xmlText = await res.text();
+      const xmlDoc = new DOMParser().parseFromString(xmlText, "application/xml");
+
+      const parserError = xmlDoc.querySelector("parsererror");
+      if (parserError) throw new Error("XML parse error (parsererror found).");
+
+      const parsed = parseExportXML(xmlDoc);
+
+      // If no stop supplied: show clickable list
+      if (!stopParam){
+        renderStopPicker(parsed, xmlUrl);
+        return;
+      }
+
+      const stop = pickStop(parsed, stopParam);
+
+      if (!stop){
+        hideBanner();
+        $("stationTitle").textContent = "Next departures";
+        $("meta").textContent = `${new Date().toLocaleString()} • stop=${stopParam} • dir=${dirFilter}`;
+        $("content").innerHTML = `<div class="error">Stop not found.</div>
+          <div style="margin-top:8px;opacity:.9;">
+            Remove the stop param to pick from a list, e.g. <code>${escapeHtml(buildUrlWith({ stop: null }))}</code>
+          </div>`;
+        return;
+      }
+
+      const svcInfo = activeServiceIdsForDate(new Date(), parsed.calendarRows, parsed.calendarDates);
+      const diagnostics = computeDiagnostics(parsed, stop, svcInfo, dirFilter);
+
+      const deps = (svcInfo.active.size > 0)
+        ? buildNextDepartures(parsed, stop, svcInfo, dirFilter, 3)
+        : [];
+
+      renderDepartures(stopParam, stop, dirFilter, svcInfo, diagnostics, deps);
+
+    } catch (e){
+      hideBanner();
+      $("stationTitle").textContent = "Next departures";
+      $("content").innerHTML = `<div class="error">Error: ${escapeHtml(e.message || String(e))}</div>
+        <div style="margin-top:8px;opacity:.9;">
+          Ensure <code>gtfs_export.xml</code> is in the same directory and reachable by the browser.
+        </div>`;
+    }
+
+    function escapeHtml(s){
+      return String(s).replace(/[&<>"']/g, c => ({
+        "&":"&amp;","<":"&lt;",">":"&lt;",'"':"&quot;","'":"&#39;"
+      }[c]));
+    }
+  }
+
+  loadAndRender();
+  setInterval(loadAndRender, REFRESH_MS);
+})();
+</script>
+</body>
+</html>
